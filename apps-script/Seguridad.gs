@@ -1,6 +1,6 @@
 // ═══════════════════════════════════════════════════════════════════
 // HR NINI · SEGURIDAD (login en el servidor + datos según el rol)
-// Última actualización: 25/11/2026 (agrega liquidación final)
+// Última actualización: 30/11/2026 (agrega carnets de manipulador de alimentos)
 //
 // Qué hace:
 //  - El usuario y la contraseña se validan acá, en el servidor. El panel
@@ -44,7 +44,11 @@ var SEG = {
     // Liquidación final (solo administrador)
     'Topes':                { roles: ['admin'], modo: 'valores', filtro: null },
     'ConceptosLiquidacion': { roles: ['admin'], modo: 'texto', filtro: null },
-    'Bajas':                { roles: ['admin', 'director'], modo: 'texto', filtro: null }
+    'Bajas':                { roles: ['admin', 'director'], modo: 'texto', filtro: null },
+    // Carnet de manipulador de alimentos: cada supervisor recibe solo los carnets de su gente.
+    // CarnetsAlcance dice qué sectores deben tenerlo (Sí / No / A confirmar / Pendiente).
+    'Carnets':        { roles: ['admin', 'director', 'analyst', 'supervisor'], modo: 'texto', filtro: 'legajo' },
+    'CarnetsAlcance': { roles: ['admin', 'director', 'analyst', 'supervisor'], modo: 'texto', filtro: null }
     // La hoja Usuarios no figura acá a propósito: no se entrega nunca.
   }
 };

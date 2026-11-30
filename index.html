@@ -451,7 +451,7 @@ function doLogout(){
   if(authToken){ api({ action: 'logout' }).catch(()=>{}); }
   authToken=null; borrarSesion();
   employees=[]; fotosMap={}; licencias=[]; licenciasLoaded=false; licenciasRaw=null; ausenciasRaw=[]; ausenciasLoaded=false; sueldos=[]; sueldosLoaded=false;
-  liqCfg=null; liqUltimo=null; inicioDatos=null; inicioSel=null; inicioVarCache=null; bajasRaw=null;
+  liqCfg=null; liqUltimo=null; inicioDatos=null; inicioSel=null; inicioVarCache=null; bajasRaw=null; carnetsCache=null;
   role=null; currentUser=null; novedades=[];
   destroyCharts();
   document.getElementById('app').style.display='none';
@@ -1295,6 +1295,7 @@ async function fichaRender(legajo){
   let filasSan = null, errSan = '';
   const tareas = [loadAusencias().catch(()=>{}), loadLicencias().catch(()=>{}),
     api({ action:'sancionesLegajo', legajo }).then(f => { filasSan = f; }).catch(err => { errSan = err.message; })];
+  tareas.push(carnetsCargar().catch(()=>{}));
   let filasSueldo = null, errSueldo = '';
   if(esAdmin){
     tareas.push(liqCargarConfig().catch(err => { errSueldo = err.message; }));
@@ -1386,7 +1387,12 @@ async function fichaRender(legajo){
     ? `<img src="${foto}" alt="" style="width:96px;height:96px;border-radius:18px;object-fit:cover;border:1px solid var(--border)" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ficha-ini',textContent:'${ini}'}))">`
     : `<div class="ficha-ini">${ini}</div>`;
   const chip = (txt, color) => `<span class="ficha-chip" style="color:${color};background:${color}14;border-color:${color}33">${txt}</span>`;
+  const stCarnet = carnetEstado(e, carnetsCache);
+  const chipCarnet = !stCarnet ? '' : stCarnet.carnet
+    ? chip(`Carnet de manipulador N° ${escHtml(stCarnet.carnet.numero)}`, '#0F7B4A')
+    : stCarnet.requiere === 'SI' ? chip('Sin carnet de manipulador (curso pendiente)', '#B45309') : '';
   const chips = [
+    chipCarnet,
     enPrueba ? chip('En período de prueba hasta el ' + fF(finPrueba), '#B45309') : '',
     hito ? chip(`Cumple ${prox} años el ${fF(fechaProx)}`, '#002E9D') : '',
     liq && liq.variables.some(v => v.usado > 0) ? chip('Tiene variables habituales', '#0F7B4A') : '',
@@ -3569,6 +3575,35 @@ let inicioSel = null;
 let inicioDatos = null;
 let inicioVarCache = null;
 
+// ─── Carnet de manipulador de alimentos ───
+// Hojas de Base Nini: "Carnets" (Legajo, N° carnet, Vencimiento) y "CarnetsAlcance" (Sede, Sector, Requiere carnet).
+// Pendiente = persona activa de un sector con "Sí" que no tiene carnet cargado. La alerta se cierra cuando RRHH carga el carnet.
+let carnetsCache = null;
+const carnetNorm = v => String(v == null ? '' : v).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
+const carnetLeg = v => { const t = String(v == null ? '' : v).trim().replace(/\.0+$/, ''); const n = parseInt(t, 10); return isNaN(n) ? t : String(n); };
+async function carnetsCargar(){
+  if(carnetsCache) return carnetsCache;
+  const [filas, alc] = await Promise.all([ api({ action:'datos', hoja:'Carnets' }), api({ action:'datos', hoja:'CarnetsAlcance' }) ]);
+  const porLegajo = {};
+  (filas||[]).forEach(f => {
+    const leg = carnetLeg(f['Legajo']); if(!leg) return;
+    const venc = LIQ.parseFecha(f['Vencimiento']);
+    (porLegajo[leg] = porLegajo[leg] || []).push({ numero: String(f['N° carnet']||'').trim(), venc, vencTxt: String(f['Vencimiento']||'').trim() });
+  });
+  Object.values(porLegajo).forEach(l => l.sort((a,b) => (b.venc||0) - (a.venc||0)));   // si tiene dos, primero el que vence más tarde
+  const alcance = {};
+  (alc||[]).forEach(a => { alcance[carnetNorm(a['Sede']) + '|' + carnetNorm(a['Sector'])] = carnetNorm(a['Requiere carnet']); });
+  carnetsCache = { porLegajo, alcance };
+  return carnetsCache;
+}
+// Devuelve { requiere: 'SI' | 'NO' | 'A CONFIRMAR' | 'PENDIENTE', carnet: {numero, venc} | null }
+function carnetEstado(e, C){
+  if(!C) return null;
+  const requiere = C.alcance[carnetNorm(e['Ubicación']) + '|' + carnetNorm(e['Sector'])] || 'NO';
+  const l = C.porLegajo[carnetLeg(e['Legajo'])];
+  return { requiere, carnet: l && l.length ? l[0] : null };
+}
+
 function irATab(nombre){
   const btn = [...document.querySelectorAll('.sb-tab')].find(b => b.textContent.trim() === nombre);
   if(btn) btn.click();
@@ -3576,7 +3611,7 @@ function irATab(nombre){
 
 function inicioFmtF(f){ return String(f.getUTCDate()).padStart(2,'0') + '/' + String(f.getUTCMonth()+1).padStart(2,'0') + '/' + f.getUTCFullYear(); }
 
-function inicioCalcular(varData, topes){
+function inicioCalcular(varData, topes, carnets){
   const hoyL = new Date();
   const hoy = new Date(Date.UTC(hoyL.getFullYear(), hoyL.getMonth(), hoyL.getDate()));
   const en30 = new Date(hoy.getTime() + 30*86400000);
@@ -3632,9 +3667,20 @@ function inicioCalcular(varData, topes){
       if(meses > 3) topesViejos.push({ ...t, meses });
     });
   }
+  // Carnet de manipulador: quién tiene el curso pendiente (solo sectores con "Sí" en CarnetsAlcance)
+  const carnetPend = [];
+  if(carnets){
+    emps.forEach(e => {
+      const st = carnetEstado(e, carnets);
+      if(!st || st.requiere !== 'SI' || st.carnet) return;
+      const ing = LIQ.parseFecha(e['Fecha Ingreso']);
+      carnetPend.push({ e, ing, reciente: !!(ing && dias(ing, hoy) <= 30) });
+    });
+    carnetPend.sort((a,b) => (b.reciente - a.reciente) || String(a.e['Sector']).localeCompare(String(b.e['Sector'])) || String(a.e['Nombre']).localeCompare(String(b.e['Nombre'])));
+  }
   const personasHab = new Set(habituales.map(h => h.legajo)).size;
   const personasPorV = new Set(porVolverse.map(h => h.legajo)).size;
-  return { emps, enPrueba, pruebaVence, hitos, habituales, porVolverse, personasHab, personasPorV, topesViejos,
+  return { emps, enPrueba, pruebaVence, hitos, habituales, porVolverse, personasHab, personasPorV, topesViejos, carnetPend, carnetsOk: !!carnets,
            antProm: nAnt ? sumaAnt/nAnt : 0, meses: varData ? varData.meses : [] };
 }
 
@@ -3659,7 +3705,10 @@ async function inicioTab(el){
       varData = v; inicioVarCache = v; topes = cfg.topes;
     } catch(e){ aviso = 'No se pudieron revisar sueldos y topes: ' + e.message; }
   }
-  inicioDatos = inicioCalcular(varData, topes);
+  let carnets = null;
+  try { carnets = await carnetsCargar(); }
+  catch(e){ if(role === 'admin') aviso = (aviso ? aviso + ' · ' : '') + 'No se pudieron revisar los carnets de manipulador: ' + e.message; }
+  inicioDatos = inicioCalcular(varData, topes, carnets);
   inicioRender(aviso);
 }
 
@@ -3682,6 +3731,11 @@ function inicioRender(aviso){
     card('prueba', D.pruebaVence.length ? 'urgente' : 'ok', D.pruebaVence.length, 'períodos de prueba vencen en los próximos 30 días', 'Ver quiénes'),
     card('hitos', D.hitos.length ? 'atencion' : 'ok', D.hitos.length, 'personas cumplen 5, 10 o 20 años en los próximos 30 días (cambian preaviso o vacaciones)', 'Ver quiénes'),
   ];
+  if(D.carnetsOk && (D.carnetPend.length || D.emps.some(e => { const st = carnetEstado(e, carnetsCache); return st && st.requiere === 'SI'; }))){
+    const rec = D.carnetPend.filter(x => x.reciente).length;
+    cards.push(card('carnets', D.carnetPend.length ? 'atencion' : 'ok', D.carnetPend.length,
+      'personas sin carnet de manipulador de alimentos (curso pendiente)' + (rec ? ` · <strong style="color:var(--rojo)">${rec} ${rec===1?'ingresó':'ingresaron'} hace menos de 30 días</strong>` : ''), 'Ver quiénes'));
+  }
   if(esAdmin){
     cards.push(card('porvolverse', D.personasPorV ? 'atencion' : 'ok', D.personasPorV, 'personas por volver habitual un variable el mes que viene (horas extra, plus, comisiones)', 'Ver quiénes'));
     cards.push(card('topes', D.topesViejos.length ? 'dato' : 'ok', D.topesViejos.length, 'topes de convenio con más de 3 meses', 'Ver cuáles'));
@@ -3733,6 +3787,13 @@ function inicioDetalle(){
     ['Persona','Ingreso','Vence','Faltan'], D.pruebaVence.map(x => fila([persona(x.e), escHtml(x.e['Fecha Ingreso']||''), inicioFmtF(x.fecha), `${x.faltan} ${plural(x.faltan,'día','días')}`])));
   if(inicioSel === 'hitos') return tabla('Hitos de antigüedad', 'Al cumplir 5 años el preaviso pasa a 2 meses; las vacaciones suben a 21, 28 o 35 días.',
     ['Persona','Cumple','Fecha','Qué cambia'], D.hitos.map(x => fila([persona(x.e), `${x.anios} años`, inicioFmtF(x.fecha), x.que])));
+  if(inicioSel === 'carnets'){
+    const porSec = {}; D.carnetPend.forEach(x => { const k = String(x.e['Sector']||'Sin sector').trim(); porSec[k] = (porSec[k]||0) + 1; });
+    const resumen = Object.entries(porSec).sort((a,b)=>b[1]-a[1]).map(([k,n]) => `${escHtml(k.charAt(0) + k.slice(1).toLowerCase())} ${n}`).join(' · ');
+    const sit = x => x.reciente ? `<span style="color:var(--rojo);font-weight:600">Ingreso reciente</span><div style="font-size:11px;color:var(--dim)">gestionar el curso ya</div>` : 'Curso pendiente';
+    return tabla('Carnet de manipulador de alimentos pendiente', `Deben tener el carnet y no lo tienen cargado${Object.keys(porSec).length > 1 ? ': ' + resumen : ''}. La alerta se cierra cuando RRHH carga el carnet.`,
+      ['Persona','Tarea','Ingreso','Situación'], D.carnetPend.map(x => fila([persona(x.e), escHtml(x.e['Tarea']||''), escHtml(x.e['Fecha Ingreso']||''), sit(x)])));
+  }
   if(inicioSel === 'porvolverse'){
     const per = (D.meses||[]).length;
     return tabla('Variables por volverse habituales', `Los cobró en 5 de los últimos ${per} meses, incluido el último. Si se cobran un mes más, pasan a sumar en la base de la indemnización.`,
