@@ -129,7 +129,8 @@ function seg_academiaStats_(usuario) {
     });
   };
   var norm = function (v) { var s = String(v == null ? '' : v).trim().replace(/\.0+$/, ''); var n = parseInt(s, 10); return isNaN(n) ? s : String(n); };
-  var fecha = function (v) { return v instanceof Date ? Utilities.formatDate(v, 'GMT-3', 'dd/MM/yyyy') : String(v || ''); };
+  var tz = ss.getSpreadsheetTimeZone();
+  var fecha = function (v) { return v instanceof Date ? Utilities.formatDate(v, tz, 'dd/MM/yyyy') : String(v || ''); };
   var notaOk = function (c) { return c.Nota !== '' && !isNaN(parseFloat(c.Nota)); };
 
   var empleados = leer('Empleados');
