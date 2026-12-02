@@ -129,7 +129,7 @@ function seg_academiaStats_(usuario) {
     });
   };
   var norm = function (v) { var s = String(v == null ? '' : v).trim().replace(/\.0+$/, ''); var n = parseInt(s, 10); return isNaN(n) ? s : String(n); };
-  var tz = ss.getSpreadsheetTimeZone();
+  var tz = ss.getSpreadsheetTimeZone() || 'GMT';   // la planilla de la Academia no tiene zona horaria cargada
   var fecha = function (v) { return v instanceof Date ? Utilities.formatDate(v, tz, 'dd/MM/yyyy') : String(v || ''); };
   var notaOk = function (c) { return c.Nota !== '' && !isNaN(parseFloat(c.Nota)); };
 
