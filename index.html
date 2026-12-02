@@ -3154,14 +3154,13 @@ function cambiarSedeSueldos(sede){
 // ═══════════════════════════════════════════════════════════════
 // MÓDULO ACADEMIA NINI
 // ═══════════════════════════════════════════════════════════════
-const ACADEMIA_URL = "https://script.google.com/macros/s/AKfycbx8CZ9YRl2SEDITwkzJ0aCWm0ASdTFh7I1WsrmzY9-AciZnBUvGMudlqanN879Tu4ZD/exec";
-
+// Las estadísticas las da el Apps Script de HRnini (acción "academia"),
+// con el mismo login del panel. Cada rol ve solo a su gente.
 async function loadAcademia(){
   if(academiaLoaded) return;
   try{
-    const r = await fetch(`${ACADEMIA_URL}?accion=statsRH`);
-    const d = await r.json();
-    if(d.ok) { academiaData = d; academiaLoaded = true; }
+    const d = await api({ action: 'academia' });
+    if(d && d.ok) { academiaData = d; academiaLoaded = true; }
   } catch(e){ console.warn('Academia sin conexión', e); }
 }
 

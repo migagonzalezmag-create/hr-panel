@@ -1,6 +1,6 @@
 // ═══════════════════════════════════════════════════════════════════
 // HR NINI · SEGURIDAD (login en el servidor + datos según el rol)
-// Última actualización: 30/11/2026 (agrega carnets de manipulador de alimentos)
+// Última actualización: 02/12/2026 (estadísticas de Academia Nini detrás del login)
 //
 // Qué hace:
 //  - El usuario y la contraseña se validan acá, en el servidor. El panel
@@ -79,6 +79,10 @@ function doPost(e) {
       if (usuario.rol !== 'admin') return seg_json_({ error: 'Solo el administrador', code: 'PERM' });
       return seg_json_(seg_alertasVariables_());
     }
+    if (accion === 'academia') {
+      if (['admin', 'director', 'analyst', 'supervisor'].indexOf(usuario.rol) < 0) return seg_json_({ error: 'Sin permiso', code: 'PERM' });
+      return seg_json_(seg_academiaStats_(usuario));
+    }
     if (accion === 'sancionesLegajo') {
       if (['admin', 'director', 'analyst', 'supervisor'].indexOf(usuario.rol) < 0) return seg_json_({ error: 'Sin permiso', code: 'PERM' });
       return seg_json_(seg_sancionesLegajo_(usuario, body.legajo));
@@ -103,6 +107,107 @@ function doPost(e) {
   } catch (err) {
     return seg_json_({ error: err.message });
   }
+}
+
+
+// ─── Academia Nini: estadísticas para la pestaña Academia ──────────
+// Lee la planilla "Academia Nini" directamente (antes el panel se las
+// pedía sin login al Apps Script de la Academia, con ?accion=statsRH).
+// Supervisores y analistas con sucursal solo ven a su gente.
+// Nunca se envían DNI ni emails.
+var ACADEMIA_SHEET_ID = '1w7JnhEUxCurq9_n0hsq7cUWdwyhWQ4wlIFyrX4gFPWk';
+
+function seg_academiaStats_(usuario) {
+  var ss = SpreadsheetApp.openById(ACADEMIA_SHEET_ID);
+  var leer = function (nombre) {
+    var sh = ss.getSheetByName(nombre);
+    if (!sh) return [];
+    var d = sh.getDataRange().getValues();
+    var h = d[0].map(function (x) { return String(x).trim(); });
+    return d.slice(1).filter(function (r) { return r[0] !== ''; }).map(function (r) {
+      var o = {}; h.forEach(function (k, i) { if (k !== 'DNI' && k !== 'Email') o[k] = r[i]; }); return o;
+    });
+  };
+  var norm = function (v) { var s = String(v == null ? '' : v).trim().replace(/\.0+$/, ''); var n = parseInt(s, 10); return isNaN(n) ? s : String(n); };
+  var fecha = function (v) { return v instanceof Date ? Utilities.formatDate(v, 'GMT-3', 'dd/MM/yyyy') : String(v || ''); };
+  var notaOk = function (c) { return c.Nota !== '' && !isNaN(parseFloat(c.Nota)); };
+
+  var empleados = leer('Empleados');
+  var cursos = leer('Cursos');
+  var caps = leer('Capacitaciones');
+  var certs = leer('Certificados');
+
+  var alcance = seg_alcance_(usuario);   // null = ve todo
+  if (alcance) {
+    var mios = {};
+    Object.keys(seg_legajosDe_(alcance)).forEach(function (l) { mios[norm(l)] = true; });
+    var deMios = function (r) { return mios[norm(r.Legajo)]; };
+    empleados = empleados.filter(deMios); caps = caps.filter(deMios); certs = certs.filter(deMios);
+  }
+
+  var activos = empleados.filter(function (e) { return String(e.Activo).toUpperCase() === 'SI'; });
+  var empInfo = {};
+  empleados.forEach(function (e) { empInfo[norm(e.Legajo)] = { sucursal: e.Sucursal, sector: e.Sector }; });
+
+  var aprobPorLegajo = {}, sumaNotas = 0, countNotas = 0, completados = 0;
+  caps.forEach(function (c) {
+    if (c.Estado !== 'Aprobado') return;
+    completados++;
+    var l = norm(c.Legajo);
+    aprobPorLegajo[l] = (aprobPorLegajo[l] || 0) + 1;
+    if (notaOk(c)) { sumaNotas += parseFloat(c.Nota); countNotas++; }
+  });
+
+  var niveles = { bronce: 0, plata: 0, oro: 0, diamante: 0 };
+  Object.keys(aprobPorLegajo).forEach(function (l) {
+    var n = aprobPorLegajo[l];
+    if (n > 12) niveles.diamante++; else if (n >= 8) niveles.oro++; else if (n >= 4) niveles.plata++; else if (n >= 1) niveles.bronce++;
+  });
+
+  var sucMap = {};
+  activos.forEach(function (e) {
+    var k = e.Sucursal;
+    if (!sucMap[k]) sucMap[k] = { nombre: k, colaboradores: 0, completados: 0, sumaNotas: 0, countNotas: 0, capacitados: {} };
+    sucMap[k].colaboradores++;
+  });
+  var secMap = {};
+  caps.forEach(function (c) {
+    var info = empInfo[norm(c.Legajo)]; if (!info || c.Estado !== 'Aprobado') return;
+    var s = sucMap[info.sucursal];
+    if (s) { s.completados++; s.capacitados[norm(c.Legajo)] = true; if (notaOk(c)) { s.sumaNotas += parseFloat(c.Nota); s.countNotas++; } }
+    var sec = info.sector || 'Sin sector';
+    if (!secMap[sec]) secMap[sec] = { sector: sec, completados: 0, sumaNotas: 0, countNotas: 0 };
+    secMap[sec].completados++;
+    if (notaOk(c)) { secMap[sec].sumaNotas += parseFloat(c.Nota); secMap[sec].countNotas++; }
+  });
+  var prom = function (s, n) { return n ? +(s / n).toFixed(1) : 0; };
+
+  return {
+    ok: true,
+    kpis: {
+      capacitados: Object.keys(aprobPorLegajo).length, total: activos.length,
+      cursos_completados: completados, nota_promedio: prom(sumaNotas, countNotas), certificados: certs.length
+    },
+    niveles: niveles,
+    sucursales: Object.keys(sucMap).map(function (k) {
+      var s = sucMap[k], cap = Object.keys(s.capacitados).length;
+      return { nombre: s.nombre, colaboradores: s.colaboradores, completados: s.completados,
+               nota: prom(s.sumaNotas, s.countNotas), avance: s.colaboradores ? Math.round(cap / s.colaboradores * 100) : 0 };
+    }),
+    sectores_ranking: Object.keys(secMap).map(function (k) {
+      var s = secMap[k]; return { sector: s.sector, completados: s.completados, nota: prom(s.sumaNotas, s.countNotas) };
+    }).sort(function (a, b) { return b.nota - a.nota; }),
+    cursos: cursos.map(function (cu) {
+      var cc = caps.filter(function (c) { return c.ID_Curso === cu.ID_Curso; });
+      var comp = cc.filter(function (c) { return c.Estado === 'Aprobado'; });
+      var sn = 0, cn = 0; comp.forEach(function (c) { if (notaOk(c)) { sn += parseFloat(c.Nota); cn++; } });
+      return { nombre: cu.Nombre, cat: cu.Categoria, modulos: cu.Modulos, min: cu.Duracion_min,
+               inscrip: cc.length, completados: comp.length, nota: prom(sn, cn) };
+    }),
+    certificados: certs.map(function (c) {
+      return { legajo: norm(c.Legajo), nombre: c.Nombre, curso: c.Curso, fecha: fecha(c.Fecha_Emision), codigo: c.Codigo_Certificado };
+    })
+  };
 }
 
 
@@ -403,4 +508,13 @@ function hashearContrasenas() {
     }
   }
   Logger.log('Contraseñas convertidas: ' + cambios);
+}
+
+
+// ─── Ejecutar a mano UNA vez después de pegar este código ──────────
+// Sirve para que Google pida el permiso de leer la planilla de Academia Nini.
+// En el editor: elegí "probarAcademia" y tocá ▶ Ejecutar → Revisar permisos → Permitir.
+function probarAcademia() {
+  var r = seg_academiaStats_({ rol: 'admin' });
+  Logger.log(JSON.stringify(r.kpis));
 }
