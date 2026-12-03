@@ -78,6 +78,11 @@ main{position:relative;z-index:1;max-width:1160px;margin:0 auto;padding:52px 48p
 footer{position:relative;z-index:1;max-width:1160px;margin:0 auto;padding:0 48px 44px;
   display:flex;justify-content:space-between;align-items:center;font-size:12.5px;color:var(--ink-faint)}
 
+/* Si queda una tarjeta sola en la última fila, ocupa todo el ancho */
+@media(min-width:761px){
+  .bento > .card:not(.pending):last-child:nth-child(odd){grid-column:span 6}
+}
+
 @media(max-width:760px){
   header{padding:20px 22px}
   main{padding:36px 22px 60px}
@@ -144,6 +149,15 @@ footer{position:relative;z-index:1;max-width:1160px;margin:0 auto;padding:0 48px
       <div>
         <h3>DF Tráfico</h3>
         <p>Faltantes y sobrantes de mercadería: aviso del chofer y seguimiento de cada caso por Inventario y Supervisión IM.</p>
+      </div>
+      <span class="card-cta">Ingresar <span class="arrow">→</span></span>
+    </a>
+
+    <a class="card" href="https://traficonini.github.io/checklist-camiones/" style="--accent:var(--blue);--tint:rgba(0,46,157,.08)">
+      <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 5.5h12v10h-12z"/><path d="M13.5 9h4l3 3.5v3h-7"/><circle cx="5.5" cy="17.5" r="2"/><circle cx="16.5" cy="17.5" r="2"/><path d="M4.5 10.5l1.5 1.5 3-3"/></svg></div>
+      <div>
+        <h3>Checklist Camiones</h3>
+        <p>Control diario del camión antes de salir: el chofer carga el checklist desde el celular con la patente.</p>
       </div>
       <span class="card-cta">Ingresar <span class="arrow">→</span></span>
     </a>
