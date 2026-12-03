@@ -3617,7 +3617,7 @@ function inicioFmtF(f){ return String(f.getUTCDate()).padStart(2,'0') + '/' + St
 // Los accidentes (ART) y la maternidad tienen otro régimen y no cuentan.
 const RES_DIA = 86400000;
 const resSumarMeses = (d, m) => { const r = new Date(d.getFullYear(), d.getMonth() + m, d.getDate()); if(r.getDate() !== d.getDate()) r.setDate(0); return r; };
-function reservaCalcular(emps){
+function reservaCalcular(emps, cargasMap){
   if(!Array.isArray(licenciasRaw) || !licenciasRaw.length) return null;
   const hoy = new Date(); hoy.setHours(0,0,0,0);
   const porLeg = {}; emps.forEach(e => { porLeg[fichaLegNorm(e['Legajo'])] = e; });
@@ -3650,13 +3650,18 @@ function reservaCalcular(emps){
     const antig = ing ? (p.ini - ing) / (365.25*RES_DIA) : 0;
     const mCorto = antig >= 5 ? 6 : 3;
     const finCorto = resSumarMeses(p.ini, mCorto), finLargo = resSumarMeses(p.ini, mCorto*2);
-    const faltan = Math.round((finCorto - hoy) / RES_DIA);
+    const cf = cargasMap ? cargasMap[leg] : null;
+    const conCargas = cf && cf.cargas === 'SI', sinCargas = cf && cf.cargas === 'NO';
+    const meses = conCargas ? mCorto*2 : mCorto;
+    const finPago = conCargas ? finLargo : finCorto;
+    const faltan = Math.round((finPago - hoy) / RES_DIA);
     if(faltan > 30) return;
     const diasLic = Math.round((Math.min(hoy, p.fin) - p.ini) / RES_DIA) + 1;
-    lista.push({ e, estado: faltan >= 0 ? 'POR_ENTRAR' : 'VENCIDO', ini: p.ini, fin: p.fin, diasLic, antig, mCorto, finCorto, finLargo, faltan, obs: p.obs });
+    lista.push({ e, estado: faltan >= 0 ? 'POR_ENTRAR' : 'VENCIDO', ini: p.ini, fin: p.fin, diasLic, antig, meses, finPago, finLargo, faltan, obs: p.obs,
+      cargas: conCargas ? 'SI' : sinCargas ? 'NO' : 'SIN_DATO', cargasDet: cf ? cf.detalle : '', cargasFecha: cf ? cf.fecha : '' });
   });
   const orden = { VENCIDO:0, POR_ENTRAR:1, EN_RESERVA:2 };
-  lista.sort((a,b) => orden[a.estado] - orden[b.estado] || (a.finCorto||a.resDesde) - (b.finCorto||b.resDesde));
+  lista.sort((a,b) => orden[a.estado] - orden[b.estado] || (a.finPago||a.resDesde) - (b.finPago||b.resDesde));
   return { lista, alerta: lista.filter(x => x.estado !== 'EN_RESERVA').length, enReserva: lista.filter(x => x.estado === 'EN_RESERVA').length };
 }
 
@@ -3757,11 +3762,13 @@ async function inicioTab(el){
   let carnets = null;
   try { carnets = await carnetsCargar(); }
   catch(e){ if(role === 'admin') aviso = (aviso ? aviso + ' · ' : '') + 'No se pudieron revisar los carnets de manipulador: ' + e.message; }
+  let cargasMap = null;
   if(['admin','director','analyst'].includes(role)){
-    try { await loadLicencias(); } catch(e){}
+    const [, cg] = await Promise.all([ loadLicencias().catch(()=>{}), api({ action:'cargasFamilia' }).catch(e => { console.warn('cargasFamilia', e.message); return null; }) ]);
+    cargasMap = cg && !cg.error ? cg : null;
   }
   inicioDatos = inicioCalcular(varData, topes, carnets);
-  if(['admin','director','analyst'].includes(role)) inicioDatos.reserva = reservaCalcular(inicioDatos.emps);
+  if(['admin','director','analyst'].includes(role)) inicioDatos.reserva = reservaCalcular(inicioDatos.emps, cargasMap);
   inicioRender(aviso);
 }
 
@@ -3856,15 +3863,18 @@ function inicioDetalle(){
     const sit = x => x.estado === 'EN_RESERVA'
       ? `<span style="color:var(--a);font-weight:600">En reserva de puesto</span><div style="font-size:11px;color:var(--dim)">desde ${fF(x.resDesde)} · hasta ${fF(x.resHasta)}</div>`
       : x.estado === 'VENCIDO'
-        ? `<span style="color:var(--rojo);font-weight:600">Plazo pago vencido hace ${-x.faltan} ${plural(-x.faltan,'día','días')}</span><div style="font-size:11px;color:var(--dim)">sin reserva cargada · si tiene cargas de familia sigue paga hasta ${fF(x.finLargo)}</div>`
-        : `<span style="color:var(--w);font-weight:600">Entra en ${x.faltan} ${plural(x.faltan,'día','días')}</span><div style="font-size:11px;color:var(--dim)">si tiene cargas de familia, el ${fF(x.finLargo)}</div>`;
+        ? `<span style="color:var(--rojo);font-weight:600">Plazo pago vencido hace ${-x.faltan} ${plural(-x.faltan,'día','días')}</span><div style="font-size:11px;color:var(--dim)">sin reserva cargada${x.cargas === 'SIN_DATO' ? ` · si tiene cargas de familia sigue paga hasta ${fF(x.finLargo)}` : ''}</div>`
+        : `<span style="color:var(--w);font-weight:600">Entra en ${x.faltan} ${plural(x.faltan,'día','días')}</span>${x.cargas === 'SIN_DATO' ? `<div style="font-size:11px;color:var(--dim)">si tiene cargas de familia, el ${fF(x.finLargo)}</div>` : ''}`;
+    const cargasTxt = x => x.cargas === 'SI' ? `<strong>Sí</strong><div style="font-size:11px;color:var(--dim)">${escHtml(x.cargasDet)} · encuesta ${escHtml(x.cargasFecha.split('-').reverse().join('/'))}</div>`
+      : x.cargas === 'NO' ? `No<div style="font-size:11px;color:var(--dim)">${escHtml(x.cargasDet)} · encuesta ${escHtml(x.cargasFecha.split('-').reverse().join('/'))}</div>`
+      : `<span style="color:var(--w);font-weight:600">Sin dato</span><div style="font-size:11px;color:var(--dim)">${x.cargasDet ? escHtml(x.cargasDet) + ' · ' : ''}confirmar con payroll</div>`;
     const filas = D.reserva.lista.map(x => x.estado === 'EN_RESERVA'
-      ? fila([persona(x.e), '-', '-', '-', sit(x)])
+      ? fila([persona(x.e), '-', '-', '-', '-', sit(x)])
       : fila([persona(x.e), fF(x.ini) + `<div style="font-size:11px;color:var(--dim)">${x.diasLic} días · licencia hasta ${fF(x.fin)}</div>`,
-          `${x.antig.toLocaleString('es-AR',{maximumFractionDigits:1})} años`, `${x.mCorto} meses · ${fF(x.finCorto)}`, sit(x)]));
+          `${x.antig.toLocaleString('es-AR',{maximumFractionDigits:1})} años`, cargasTxt(x), `${x.meses} meses · ${fF(x.finPago)}`, sit(x)]));
     return tabla('Reserva de puesto a revisar',
-      'Enfermedad inculpable (art. 208 y 211 LCT): se pagan 3 meses con menos de 5 años de antigüedad y 6 meses con 5 o más; el doble si tiene cargas de familia. Después empieza la reserva de puesto por 1 año, sin goce. Revisá si tiene cargas de familia y si es la misma dolencia antes de cargar la reserva. No incluye accidentes (ART) ni maternidad.',
-      ['Persona','Enfermedad desde','Antigüedad','Plazo pago','Situación'], filas);
+      'Enfermedad inculpable (art. 208 y 211 LCT): se pagan 3 meses con menos de 5 años de antigüedad y 6 meses con 5 o más; el doble si tiene cargas de familia. Después empieza la reserva de puesto por 1 año, sin goce. Las cargas de familia salen de la encuesta "Actualización de datos" (cónyuge o concubino/a, o hijos menores de 18); confirmalas con payroll y revisá si es la misma dolencia antes de cargar la reserva. No incluye accidentes (ART) ni maternidad.',
+      ['Persona','Enfermedad desde','Antigüedad','Cargas de familia','Plazo pago','Situación'], filas);
   }
   if(inicioSel === 'porvolverse'){
     const per = (D.meses||[]).length;

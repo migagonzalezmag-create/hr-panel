@@ -87,6 +87,10 @@ function doPost(e) {
       if (['admin', 'director', 'analyst', 'supervisor'].indexOf(usuario.rol) < 0) return seg_json_({ error: 'Sin permiso', code: 'PERM' });
       return seg_json_(seg_sancionesLegajo_(usuario, body.legajo));
     }
+    if (accion === 'cargasFamilia') {
+      if (['admin', 'director', 'analyst'].indexOf(usuario.rol) < 0) return seg_json_({ error: 'Sin permiso', code: 'PERM' });
+      return seg_json_(seg_cargasFamilia_());
+    }
     if (accion === 'sueldosLegajo') {
       if (usuario.rol !== 'admin') return seg_json_({ error: 'Solo el administrador puede ver la liquidación final', code: 'PERM' });
       return seg_json_(seg_sueldosLegajo_(body.legajo));
@@ -116,6 +120,56 @@ function doPost(e) {
 // Supervisores y analistas con sucursal solo ven a su gente.
 // Nunca se envían DNI ni emails.
 var ACADEMIA_SHEET_ID = '1w7JnhEUxCurq9_n0hsq7cUWdwyhWQ4wlIFyrX4gFPWk';
+
+// Cargas de familia según el formulario "Actualización de datos" (respuestas en otra planilla).
+// Devuelve, por legajo, solo un resumen: nunca nombres, DNI ni fechas de nacimiento de los familiares.
+// Cuenta como carga: cónyuge o concubino/a, o hijos menores de 18. Se usa la última respuesta de cada legajo.
+var CARGAS_SHEET_ID = '1TisuSCjh3THtzgzmyykdJQ1-1mIEGHwIij90UJL4Suw';
+function seg_cargasFamilia_() {
+  var cache = CacheService.getScriptCache();
+  var guardado = cache.get('cargasFamilia');
+  if (guardado) return JSON.parse(guardado);
+  var d = SpreadsheetApp.openById(CARGAS_SHEET_ID).getSheets()[0].getDataRange().getDisplayValues();
+  var h = d[0].map(function (x) { return String(x).trim(); });
+  var col = function (t) { return h.indexOf(t); };
+  var cNombre = col('Seleccione su nombre'), cCivil = col('Estado civil'), cCant = col('Cantidad de hijos'), cTs = col('Marca temporal');
+  var cNac = []; h.forEach(function (t, i) { if (/^Fecha de nacimiento - hijo/i.test(t)) cNac.push(i); });
+  var hoy = new Date();
+  var fecha = function (s) {
+    var m = String(s || '').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (!m) return null;
+    var f = new Date(+m[3], +m[2] - 1, +m[1]);
+    return (f.getFullYear() > 1950 && f <= hoy) ? f : null;
+  };
+  var out = {};
+  d.slice(1).forEach(function (r) {
+    var m = String(r[cNombre] || '').match(/LEG\.?\s*(\d+)/i);
+    if (!m) return;
+    var leg = String(parseInt(m[1], 10));
+    var ts = fecha(r[cTs]); if (!ts) return;
+    var civil = String(r[cCivil] || '').trim();
+    var cant = parseInt(r[cCant], 10) || 0;
+    var cargadas = 0, menores = 0, sinFecha = 0;
+    cNac.forEach(function (i) {
+      var v = String(r[i] || '').trim(); if (!v) return;
+      cargadas++;
+      var f = fecha(v);
+      if (!f) { sinFecha++; return; }
+      if ((hoy - f) < 18 * 365.25 * 86400000) menores++;
+    });
+    var pareja = /casad|concubin/i.test(civil);
+    var dudosa = cant > cargadas || sinFecha > 0;
+    var cargas = (pareja || menores > 0) ? 'SI' : (cant > 0 && dudosa ? 'A REVISAR' : 'NO');
+    var det = [civil || 'sin estado civil', cant + (cant === 1 ? ' hijo' : ' hijos') + (cant ? ', ' + menores + (menores === 1 ? ' menor' : ' menores') + ' de 18' : '')];
+    if (cant && dudosa) det.push('sin fecha de algún hijo');
+    if (!out[leg] || ts >= new Date(out[leg].fecha)) {
+      out[leg] = { cargas: cargas, detalle: det.join(' · '), fecha: Utilities.formatDate(ts, 'GMT', 'yyyy-MM-dd') };
+    }
+  });
+  var txt = JSON.stringify(out);
+  if (txt.length < 90000) cache.put('cargasFamilia', txt, 3600);
+  return out;
+}
 
 function seg_academiaStats_(usuario) {
   var ss = SpreadsheetApp.openById(ACADEMIA_SHEET_ID);
