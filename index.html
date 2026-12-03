@@ -3616,6 +3616,39 @@ function inicioFmtF(f){ return String(f.getUTCDate()).padStart(2,'0') + '/' + St
 // (el panel no tiene ese dato: se avisa con el plazo corto y se muestra el largo). Vencido el plazo pago empieza la reserva de puesto (1 año).
 // Los accidentes (ART) y la maternidad tienen otro régimen y no cuentan.
 const RES_DIA = 86400000;
+// Recidivas (art. 208: la misma enfermedad dentro de los 2 años suma al mismo plazo). El diagnóstico viene como texto libre
+// en la observación, así que se compara por grupos de patología o por palabras en común. Los cuadros agudos (gripe,
+// gastroenteritis, odontología, etc.) no se suman nunca. El resultado se muestra para que RRHH lo confirme.
+const RES_NORM = t => String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase();
+const RES_AGUDOS = ['GRIP','FARING','AMIGDAL','GASTRO','DIARRE','FIEBRE','FEBRIL','CONJUNTIV','EXODONC','DENTAL','ODONTO','MOLAR','VIAS AEREAS','BRONQU','RINOFAR','RESFR','COVID','VOMIT','DESCOMPUEST','ENDOSCOP','COLONOSC','EPIXT','EPIST','CEFALEA','MIGRA','OTITIS','SINUSIT','ANGINA','CISTITIS','URINARIA','ALERGI','VACUN'];
+const RES_GRUPOS = [
+  ['Columna', ['LUMB','CIATA','CIATI','CERVIC','DORSAL','HERNIA DISC','DISCAL','COLUMNA','TORTICOL','ESCOLIO']],
+  ['Rodilla', ['RODILL','GONALG','MENISC','CRUZADO','ROTUL','CONDILO']],
+  ['Hombro', ['HOMBRO','OMALG','MANGUITO','SUPRAESPIN']],
+  ['Mano o muñeca', ['MANO','MUNECA','DEDO','DUPUY','TUNEL CARP','CARPIAN','TENDINITIS DE QUERVAIN']],
+  ['Pie o tobillo', ['TOBILL','CALCAN','TALALG','PLANTAR','ESPOLON','PIE ']],
+  ['Codo o antebrazo', ['CODO','EPICONDIL','ANTEBRAZO']],
+  ['Cadera', ['CADERA','COXALG','COXARTR']],
+  ['Salud mental', ['DEPRES','ANSIE','ADAPTATIV','PANICO','PSIQ','ESTRES','BURNOUT','ANGUSTIA','BIPOLAR']],
+  ['Ganglios', ['ADENO','GANGLI','LINF']],
+  ['Cardiovascular', ['HIPERTENS','CARDI','ARRITM','CORONAR','INFARTO']],
+  ['Oncológico', ['ONCOLOG','TUMOR','CANCER','CARCINO','QUIMIO','NEOPLA']],
+];
+const RES_VACIAS = new Set(['ESTUDIO','CITADO','CITADA','DOLOR','DOLORES','IZQUIERDA','IZQUIERDO','DERECHA','DERECHO','TRATAMIENTO','PRESENTA','CERTIFICADO','OPERATORIO','SINDROME','CUADRO','TRAUMATISMO','REFIERE','CONTROL','REPOSO','INTERVENCION','QUIRURGICA','CIRUGIA','COMPLETO','REALIZA','REALIZARA','PROGRAMADA','INFECCION','INFLAMACION','MIEMBRO','INFERIOR','SUPERIOR','FECHA','POSIBLE','DIAGNOSTICO','MEDICO','LICENCIA']);
+function resDiag(texto){
+  const t = RES_NORM(texto) + ' ';
+  if(!t.trim()) return { vacio: true, agudo: false, grupos: [], palabras: [] };
+  const grupos = RES_GRUPOS.filter(([, ks]) => ks.some(k => t.includes(k))).map(([g]) => g);
+  const agudo = !grupos.length && RES_AGUDOS.some(k => t.includes(k));
+  const palabras = [...new Set(t.split(/[^A-Z]+/).filter(w => w.length >= 6 && !RES_VACIAS.has(w)).map(w => w.slice(0, 6)))];
+  return { vacio: false, agudo, grupos, palabras };
+}
+function resMismaPatologia(a, b){
+  if(a.vacio || b.vacio || a.agudo || b.agudo) return null;
+  const g = a.grupos.find(x => b.grupos.includes(x)); if(g) return g;
+  if(a.grupos.length && b.grupos.length) return null;
+  const w = a.palabras.find(x => b.palabras.includes(x)); return w ? 'mismo diagnóstico' : null;
+}
 const resSumarMeses = (d, m) => { const r = new Date(d.getFullYear(), d.getMonth() + m, d.getDate()); if(r.getDate() !== d.getDate()) r.setDate(0); return r; };
 function reservaCalcular(emps, cargasMap){
   if(!Array.isArray(licenciasRaw) || !licenciasRaw.length) return null;
@@ -3644,8 +3677,18 @@ function reservaCalcular(emps, cargasMap){
     if(!enf.length) return;
     // último período continuo de enfermedad
     let p = null;
-    enf.forEach(x => { if(p && (x.ini - p.fin) < 8*RES_DIA){ if(x.fin > p.fin) p.fin = x.fin; p.n++; p.obs = x.obs || p.obs; } else p = { ini: x.ini, fin: x.fin, n: 1, obs: x.obs }; });
+    enf.forEach(x => { if(p && (x.ini - p.fin) < 8*RES_DIA){ if(x.fin > p.fin) p.fin = x.fin; p.n++; p.obs = x.obs || p.obs; p.diags.push(x.obs); } else p = { ini: x.ini, fin: x.fin, n: 1, obs: x.obs, diags: [x.obs] }; });
     if(p.fin < new Date(hoy.getTime() - 15*RES_DIA)) return;            // terminó hace más de 15 días: ya volvió
+    // licencias anteriores (2 años antes del inicio) que parecen la misma patología
+    const dActual = p.diags.map(resDiag);
+    const hace2 = resSumarMeses(p.ini, -24);
+    const previas = [];
+    enf.filter(x => x.fin < p.ini && x.ini >= hace2).forEach(x => {
+      const dx = resDiag(x.obs);
+      const g = dActual.map(da => resMismaPatologia(da, dx)).find(Boolean);
+      if(g) previas.push({ ini: x.ini, dias: Math.round((x.fin - x.ini)/RES_DIA) + 1, obs: x.obs, grupo: g });
+    });
+    const diasPrevios = previas.reduce((t,x) => t + x.dias, 0);
     const ing = parseFecha(e['Fecha Ingreso']);
     const antig = ing ? (p.ini - ing) / (365.25*RES_DIA) : 0;
     const mCorto = antig >= 5 ? 6 : 3;
@@ -3653,11 +3696,12 @@ function reservaCalcular(emps, cargasMap){
     const cf = cargasMap ? cargasMap[leg] : null;
     const conCargas = cf && cf.cargas === 'SI', sinCargas = cf && cf.cargas === 'NO';
     const meses = conCargas ? mCorto*2 : mCorto;
-    const finPago = conCargas ? finLargo : finCorto;
+    const finPago = new Date((conCargas ? finLargo : finCorto).getTime() - diasPrevios*RES_DIA);
+    const finLargoAj = new Date(finLargo.getTime() - diasPrevios*RES_DIA);
     const faltan = Math.round((finPago - hoy) / RES_DIA);
     if(faltan > 30) return;
     const diasLic = Math.round((Math.min(hoy, p.fin) - p.ini) / RES_DIA) + 1;
-    lista.push({ e, estado: faltan >= 0 ? 'POR_ENTRAR' : 'VENCIDO', ini: p.ini, fin: p.fin, diasLic, antig, meses, finPago, finLargo, faltan, obs: p.obs,
+    lista.push({ e, estado: faltan >= 0 ? 'POR_ENTRAR' : 'VENCIDO', ini: p.ini, fin: p.fin, diasLic, antig, meses, finPago, finLargo: finLargoAj, faltan, obs: p.obs, previas, diasPrevios,
       cargas: conCargas ? 'SI' : sinCargas ? 'NO' : 'SIN_DATO', cargasDet: cf ? cf.detalle : '', cargasFecha: cf ? cf.fecha : '' });
   });
   const orden = { VENCIDO:0, POR_ENTRAR:1, EN_RESERVA:2 };
@@ -3868,12 +3912,14 @@ function inicioDetalle(){
     const cargasTxt = x => x.cargas === 'SI' ? `<strong>Sí</strong><div style="font-size:11px;color:var(--dim)">${escHtml(x.cargasDet)} · encuesta ${escHtml(x.cargasFecha.split('-').reverse().join('/'))}</div>`
       : x.cargas === 'NO' ? `No<div style="font-size:11px;color:var(--dim)">${escHtml(x.cargasDet)} · encuesta ${escHtml(x.cargasFecha.split('-').reverse().join('/'))}</div>`
       : `<span style="color:var(--w);font-weight:600">Sin dato</span><div style="font-size:11px;color:var(--dim)">${x.cargasDet ? escHtml(x.cargasDet) + ' · ' : ''}confirmar con payroll</div>`;
+    const previasTxt = x => !x.diasPrevios ? '' : `<div style="font-size:11px;color:var(--w);margin-top:4px">Descuenta ${x.diasPrevios} ${plural(x.diasPrevios,'día','días')} de licencias anteriores que parecen la misma patología (confirmar):</div>`
+      + x.previas.map(v => `<div style="font-size:11px;color:var(--dim)">· ${fF(v.ini)}, ${v.dias} ${plural(v.dias,'día','días')}: ${escHtml(String(v.obs).slice(0,60))}</div>`).join('');
     const filas = D.reserva.lista.map(x => x.estado === 'EN_RESERVA'
       ? fila([persona(x.e), '-', '-', '-', '-', sit(x)])
       : fila([persona(x.e), fF(x.ini) + `<div style="font-size:11px;color:var(--dim)">${x.diasLic} días · licencia hasta ${fF(x.fin)}</div>`,
-          `${x.antig.toLocaleString('es-AR',{maximumFractionDigits:1})} años`, cargasTxt(x), `${x.meses} meses · ${fF(x.finPago)}`, sit(x)]));
+          `${x.antig.toLocaleString('es-AR',{maximumFractionDigits:1})} años`, cargasTxt(x), `${x.meses} meses · ${fF(x.finPago)}` + previasTxt(x), sit(x)]));
     return tabla('Reserva de puesto a revisar',
-      'Enfermedad inculpable (art. 208 y 211 LCT): se pagan 3 meses con menos de 5 años de antigüedad y 6 meses con 5 o más; el doble si tiene cargas de familia. Después empieza la reserva de puesto por 1 año, sin goce. Las cargas de familia salen de la encuesta "Actualización de datos" (cónyuge o concubino/a, o hijos menores de 18); confirmalas con payroll y revisá si es la misma dolencia antes de cargar la reserva. No incluye accidentes (ART) ni maternidad.',
+      'Enfermedad inculpable (art. 208 y 211 LCT): se pagan 3 meses con menos de 5 años de antigüedad y 6 meses con 5 o más; el doble si tiene cargas de familia. Después empieza la reserva de puesto por 1 año, sin goce. Si dentro de los 2 años hubo licencias por la misma patología, se descuentan del plazo (el panel las detecta por el diagnóstico escrito en la observación: confirmalo). Las cargas de familia salen de la encuesta "Actualización de datos" (cónyuge o concubino/a, o hijos menores de 18); confirmalas con payroll y revisá si es la misma dolencia antes de cargar la reserva. No incluye accidentes (ART) ni maternidad.',
       ['Persona','Enfermedad desde','Antigüedad','Cargas de familia','Plazo pago','Situación'], filas);
   }
   if(inicioSel === 'porvolverse'){
