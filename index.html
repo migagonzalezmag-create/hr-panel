@@ -3610,6 +3610,56 @@ function irATab(nombre){
 
 function inicioFmtF(f){ return String(f.getUTCDate()).padStart(2,'0') + '/' + String(f.getUTCMonth()+1).padStart(2,'0') + '/' + f.getUTCFullYear(); }
 
+// ── Reserva de puesto (art. 208 y 211 LCT)
+// Licencias por enfermedad inculpable seguidas (con menos de 8 días entre una y otra) forman un mismo período.
+// Plazo pago: 3 meses con menos de 5 años de antigüedad, 6 meses con 5 o más; el doble si tiene cargas de familia
+// (el panel no tiene ese dato: se avisa con el plazo corto y se muestra el largo). Vencido el plazo pago empieza la reserva de puesto (1 año).
+// Los accidentes (ART) y la maternidad tienen otro régimen y no cuentan.
+const RES_DIA = 86400000;
+const resSumarMeses = (d, m) => { const r = new Date(d.getFullYear(), d.getMonth() + m, d.getDate()); if(r.getDate() !== d.getDate()) r.setDate(0); return r; };
+function reservaCalcular(emps){
+  if(!Array.isArray(licenciasRaw) || !licenciasRaw.length) return null;
+  const hoy = new Date(); hoy.setHours(0,0,0,0);
+  const porLeg = {}; emps.forEach(e => { porLeg[fichaLegNorm(e['Legajo'])] = e; });
+  const lic = {};
+  licenciasRaw.forEach(r => {
+    const leg = fichaLegNorm(r['legajo']||r['Legajo']); if(!porLeg[leg]) return;
+    const mot = String(r['motivo']||r['Motivo']||'').trim().toLowerCase();
+    const tipo = mot.startsWith('enfermedad') ? 'ENF' : mot.includes('reserva') ? 'RES' : null; if(!tipo) return;
+    const ini = ausFecha(r['fecha inicio']||r['Fecha Inicio']); const n = parseInt(r['dias']||r['Dias']||0) || 0;
+    if(!ini || n <= 0) return;
+    const i = new Date(ini.getFullYear(), ini.getMonth(), ini.getDate());
+    (lic[leg] = lic[leg] || []).push({ tipo, ini: i, fin: new Date(i.getTime() + (n-1)*RES_DIA), obs: String(r['Observacion']||'').trim() });
+  });
+  const lista = [];
+  Object.entries(lic).forEach(([leg, ls]) => {
+    const e = porLeg[leg];
+    const enf = ls.filter(x => x.tipo === 'ENF').sort((a,b) => a.ini - b.ini);
+    const res = ls.filter(x => x.tipo === 'RES').sort((a,b) => a.ini - b.ini);
+    const resVig = res.find(x => x.fin >= hoy && x.ini <= new Date(hoy.getTime() + 30*RES_DIA));
+    if(resVig){
+      const desde = res.filter(x => x.ini <= resVig.ini).reduce((m,x) => (resVig.ini - x.fin) < 8*RES_DIA && x.ini < m ? x.ini : m, resVig.ini);
+      lista.push({ e, estado:'EN_RESERVA', resDesde: desde, resHasta: resSumarMeses(desde, 12) }); return;
+    }
+    if(!enf.length) return;
+    // último período continuo de enfermedad
+    let p = null;
+    enf.forEach(x => { if(p && (x.ini - p.fin) < 8*RES_DIA){ if(x.fin > p.fin) p.fin = x.fin; p.n++; p.obs = x.obs || p.obs; } else p = { ini: x.ini, fin: x.fin, n: 1, obs: x.obs }; });
+    if(p.fin < new Date(hoy.getTime() - 15*RES_DIA)) return;            // terminó hace más de 15 días: ya volvió
+    const ing = parseFecha(e['Fecha Ingreso']);
+    const antig = ing ? (p.ini - ing) / (365.25*RES_DIA) : 0;
+    const mCorto = antig >= 5 ? 6 : 3;
+    const finCorto = resSumarMeses(p.ini, mCorto), finLargo = resSumarMeses(p.ini, mCorto*2);
+    const faltan = Math.round((finCorto - hoy) / RES_DIA);
+    if(faltan > 30) return;
+    const diasLic = Math.round((Math.min(hoy, p.fin) - p.ini) / RES_DIA) + 1;
+    lista.push({ e, estado: faltan >= 0 ? 'POR_ENTRAR' : 'VENCIDO', ini: p.ini, fin: p.fin, diasLic, antig, mCorto, finCorto, finLargo, faltan, obs: p.obs });
+  });
+  const orden = { VENCIDO:0, POR_ENTRAR:1, EN_RESERVA:2 };
+  lista.sort((a,b) => orden[a.estado] - orden[b.estado] || (a.finCorto||a.resDesde) - (b.finCorto||b.resDesde));
+  return { lista, alerta: lista.filter(x => x.estado !== 'EN_RESERVA').length, enReserva: lista.filter(x => x.estado === 'EN_RESERVA').length };
+}
+
 function inicioCalcular(varData, topes, carnets){
   const hoyL = new Date();
   const hoy = new Date(Date.UTC(hoyL.getFullYear(), hoyL.getMonth(), hoyL.getDate()));
@@ -3707,7 +3757,11 @@ async function inicioTab(el){
   let carnets = null;
   try { carnets = await carnetsCargar(); }
   catch(e){ if(role === 'admin') aviso = (aviso ? aviso + ' · ' : '') + 'No se pudieron revisar los carnets de manipulador: ' + e.message; }
+  if(['admin','director','analyst'].includes(role)){
+    try { await loadLicencias(); } catch(e){}
+  }
   inicioDatos = inicioCalcular(varData, topes, carnets);
+  if(['admin','director','analyst'].includes(role)) inicioDatos.reserva = reservaCalcular(inicioDatos.emps);
   inicioRender(aviso);
 }
 
@@ -3734,6 +3788,10 @@ function inicioRender(aviso){
     const rec = D.carnetPend.filter(x => x.reciente).length;
     cards.push(card('carnets', D.carnetPend.length ? 'atencion' : 'ok', D.carnetPend.length,
       'personas sin carnet de manipulador de alimentos (curso pendiente)' + (rec ? ` · <strong style="color:var(--rojo)">${rec} ${rec===1?'ingresó':'ingresaron'} hace menos de 30 días</strong>` : ''), 'Ver quiénes'));
+  }
+  if(D.reserva){
+    cards.push(card('reserva', D.reserva.alerta ? 'atencion' : 'ok', D.reserva.alerta,
+      'licencias por enfermedad que llegan al final del período pago y pasarían a reserva de puesto (próximos 30 días o ya vencidas)' + (D.reserva.enReserva ? ` · ${D.reserva.enReserva} ya en reserva` : ''), 'Revisar'));
   }
   if(esAdmin){
     cards.push(card('porvolverse', D.personasPorV ? 'atencion' : 'ok', D.personasPorV, 'personas por volver habitual un variable el mes que viene (horas extra, plus, comisiones)', 'Ver quiénes'));
@@ -3792,6 +3850,21 @@ function inicioDetalle(){
     const sit = x => x.reciente ? `<span style="color:var(--rojo);font-weight:600">Ingreso reciente</span><div style="font-size:11px;color:var(--dim)">gestionar el curso ya</div>` : 'Curso pendiente';
     return tabla('Carnet de manipulador de alimentos pendiente', `Deben tener el carnet y no lo tienen cargado${Object.keys(porSec).length > 1 ? ': ' + resumen : ''}. La alerta se cierra cuando RRHH carga el carnet.`,
       ['Persona','Tarea','Ingreso','Situación'], D.carnetPend.map(x => fila([persona(x.e), escHtml(x.e['Tarea']||''), escHtml(x.e['Fecha Ingreso']||''), sit(x)])));
+  }
+  if(inicioSel === 'reserva' && D.reserva){
+    const fF = d => d ? d.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'}) : '-';
+    const sit = x => x.estado === 'EN_RESERVA'
+      ? `<span style="color:var(--a);font-weight:600">En reserva de puesto</span><div style="font-size:11px;color:var(--dim)">desde ${fF(x.resDesde)} · hasta ${fF(x.resHasta)}</div>`
+      : x.estado === 'VENCIDO'
+        ? `<span style="color:var(--rojo);font-weight:600">Plazo pago vencido hace ${-x.faltan} ${plural(-x.faltan,'día','días')}</span><div style="font-size:11px;color:var(--dim)">sin reserva cargada · si tiene cargas de familia sigue paga hasta ${fF(x.finLargo)}</div>`
+        : `<span style="color:var(--w);font-weight:600">Entra en ${x.faltan} ${plural(x.faltan,'día','días')}</span><div style="font-size:11px;color:var(--dim)">si tiene cargas de familia, el ${fF(x.finLargo)}</div>`;
+    const filas = D.reserva.lista.map(x => x.estado === 'EN_RESERVA'
+      ? fila([persona(x.e), '-', '-', '-', sit(x)])
+      : fila([persona(x.e), fF(x.ini) + `<div style="font-size:11px;color:var(--dim)">${x.diasLic} días · licencia hasta ${fF(x.fin)}</div>`,
+          `${x.antig.toLocaleString('es-AR',{maximumFractionDigits:1})} años`, `${x.mCorto} meses · ${fF(x.finCorto)}`, sit(x)]));
+    return tabla('Reserva de puesto a revisar',
+      'Enfermedad inculpable (art. 208 y 211 LCT): se pagan 3 meses con menos de 5 años de antigüedad y 6 meses con 5 o más; el doble si tiene cargas de familia. Después empieza la reserva de puesto por 1 año, sin goce. Revisá si tiene cargas de familia y si es la misma dolencia antes de cargar la reserva. No incluye accidentes (ART) ni maternidad.',
+      ['Persona','Enfermedad desde','Antigüedad','Plazo pago','Situación'], filas);
   }
   if(inicioSel === 'porvolverse'){
     const per = (D.meses||[]).length;
